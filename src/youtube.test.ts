@@ -6,7 +6,7 @@ import { YoutubeConnector, Transition } from './youtube.js';
 import type { FakeYouTube } from './__tests__/mock/fake-youtube.js';
 import type { StateMemory } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { StreamHealth, Visibility } from './types.js';
+import { IngestionType, LatencyPreference, StreamHealth, Visibility } from './types.js';
 vi.mock('@googleapis/youtube', async () => {
 	return import('./__mocks__/@googleapis/youtube.js');
 });
@@ -488,5 +488,137 @@ describe('Set description', () => {
 			instance.setDescription('bB', '2022-22-22T21:21:21', 'Broadcast B', 'Test description')
 		).rejects.toBeInstanceOf(Error);
 		expect(mock.liveBroadcasts.update).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('Creating streams and broadcasts', () => {
+	beforeEach(() => {
+		vi.resetAllMocks();
+	});
+
+	const streamResponse = {
+		id: 'sNew',
+		snippet: { title: 'My stream' },
+		cdn: { ingestionInfo: { streamName: 'abcd-1234', ingestionAddress: 'rtmp://a.rtmp.youtube.com/live2' } },
+		status: { streamStatus: 'ready' },
+	};
+
+	test('create stream sends options and returns key + ingest URL', async () => {
+		mock.liveStreams.insert.mockResolvedValue({ data: streamResponse });
+		const result = await instance.createStream({
+			title: 'My stream',
+			ingestionType: IngestionType.RTMP,
+			resolution: 'variable',
+			frameRate: 'variable',
+			isReusable: true,
+		});
+
+		expect(mock.liveStreams.insert).toHaveBeenCalledWith({
+			part: ['snippet', 'cdn', 'status'],
+			requestBody: {
+				snippet: { title: 'My stream' },
+				cdn: { ingestionType: 'rtmp', resolution: 'variable', frameRate: 'variable' },
+				contentDetails: { isReusable: true },
+			},
+		});
+		expect(result).toStrictEqual({
+			Id: 'sNew',
+			Title: 'My stream',
+			StreamKey: 'abcd-1234',
+			IngestUrl: 'rtmp://a.rtmp.youtube.com/live2',
+			Status: 'ready',
+		});
+	});
+
+	test('create stream rejects a response without ingestion info', async () => {
+		mock.liveStreams.insert.mockResolvedValue({ data: { id: 'sNew' } });
+		await expect(
+			instance.createStream({
+				title: 't',
+				ingestionType: IngestionType.RTMP,
+				resolution: 'variable',
+				frameRate: 'variable',
+				isReusable: true,
+			})
+		).rejects.toThrow('ingestion info');
+	});
+
+	test('get stream by ID', async () => {
+		mock.liveStreams.list.mockResolvedValue({ data: { items: [streamResponse] } });
+		const result = await instance.getStream('sNew');
+		expect(mock.liveStreams.list).toHaveBeenCalledWith(expect.objectContaining({ id: ['sNew'] }));
+		expect(result.StreamKey).toBe('abcd-1234');
+	});
+
+	test('get stream: unknown ID throws', async () => {
+		mock.liveStreams.list.mockResolvedValue({ data: { items: [] } });
+		await expect(instance.getStream('nope')).rejects.toThrow('no such stream');
+	});
+
+	test('list streams uses mine=true', async () => {
+		mock.liveStreams.list.mockResolvedValue({ data: { items: [streamResponse] } });
+		const result = await instance.listStreams();
+		expect(mock.liveStreams.list).toHaveBeenCalledWith(expect.objectContaining({ mine: true }));
+		expect(result.map((s) => s.Id)).toStrictEqual(['sNew']);
+	});
+
+	test('create broadcast sends every option', async () => {
+		mock.liveBroadcasts.insert.mockResolvedValue({
+			data: {
+				id: 'bNew',
+				snippet: { title: 'Sunday', description: 'desc', scheduledStartTime: '2026-01-04T15:00:00Z', liveChatId: 'lc' },
+				status: { lifeCycleStatus: 'created', privacyStatus: 'private' },
+				contentDetails: { monitorStream: { enableMonitorStream: false } },
+			},
+		});
+
+		const result = await instance.createBroadcast({
+			title: 'Sunday',
+			description: 'desc',
+			scheduledStartTime: '2026-01-04T15:00:00Z',
+			visibility: Visibility.Private,
+			madeForKids: false,
+			enableAutoStart: true,
+			enableAutoStop: true,
+			enableMonitorStream: false,
+			enableDvr: true,
+			enableEmbed: true,
+			recordFromStart: true,
+			enableClosedCaptions: false,
+			latencyPreference: LatencyPreference.Normal,
+		});
+
+		expect(mock.liveBroadcasts.insert).toHaveBeenCalledWith({
+			part: ['snippet', 'status', 'contentDetails'],
+			requestBody: {
+				snippet: { title: 'Sunday', description: 'desc', scheduledStartTime: '2026-01-04T15:00:00Z' },
+				status: { privacyStatus: 'private', selfDeclaredMadeForKids: false },
+				contentDetails: {
+					enableAutoStart: true,
+					enableAutoStop: true,
+					monitorStream: { enableMonitorStream: false },
+					enableDvr: true,
+					enableEmbed: true,
+					recordFromStart: true,
+					enableClosedCaptions: false,
+					latencyPreference: 'normal',
+				},
+			},
+		});
+		expect(result.Id).toBe('bNew');
+		expect(result.Status).toBe(BroadcastLifecycle.Created);
+		expect(result.BoundStreamId).toBeNull();
+		expect(result.Visibility).toBe(Visibility.Private);
+		expect(result.MonitorStreamEnabled).toBe(false);
+	});
+
+	test('bind broadcast', async () => {
+		mock.liveBroadcasts.bind.mockResolvedValue({ data: {} });
+		await instance.bindBroadcast('bNew', 'sNew');
+		expect(mock.liveBroadcasts.bind).toHaveBeenCalledWith({
+			part: ['id', 'contentDetails'],
+			id: 'bNew',
+			streamId: 'sNew',
+		});
 	});
 });

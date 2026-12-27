@@ -2,7 +2,14 @@ import type { OAuth2Client } from 'google-auth-library';
 import { youtube, type youtube_v3 } from '@googleapis/youtube';
 import type { Broadcast, BroadcastMap, StreamMap } from './cache.js';
 import type { BroadcastLifecycle } from './lifecycle.js';
-import { type BroadcastID, type StreamHealth, Visibility } from './types.js';
+import {
+	type BroadcastID,
+	type CreateBroadcastOptions,
+	type CreateStreamOptions,
+	type StreamDetails,
+	type StreamHealth,
+	Visibility,
+} from './types.js';
 
 /**
  * Broadcast transition types
@@ -93,6 +100,53 @@ export interface YoutubeAPI {
 	 * @param visibility Visibility of the broadcast
 	 */
 	setVisibility(id: BroadcastID, visibility: Visibility): Promise<void>;
+
+	/**
+	 * Create a live stream
+	 * @param options Stream options
+	 * @returns Details of the created stream, including key and ingest URL
+	 */
+	createStream(options: CreateStreamOptions): Promise<StreamDetails>;
+
+	/**
+	 * Fetch details (including key and ingest URL) of one existing stream
+	 * @param id Stream ID
+	 */
+	getStream(id: string): Promise<StreamDetails>;
+
+	/**
+	 * Find streams of the authorized channel (including key and ingest URL)
+	 */
+	listStreams(): Promise<StreamDetails[]>;
+
+	/**
+	 * Create a broadcast
+	 * @param options Broadcast options
+	 * @returns The created broadcast
+	 */
+	createBroadcast(options: CreateBroadcastOptions): Promise<Broadcast>;
+
+	/**
+	 * Bind a broadcast to a stream
+	 * @param broadcastId Broadcast ID
+	 * @param streamId Stream ID
+	 */
+	bindBroadcast(broadcastId: BroadcastID, streamId: string): Promise<void>;
+}
+
+function streamDetails(item: youtube_v3.Schema$LiveStream): StreamDetails {
+	const ingestion = item.cdn?.ingestionInfo;
+	if (!item.id || !ingestion?.streamName || !ingestion.ingestionAddress) {
+		throw new Error('YouTube returned a stream without ingestion info');
+	}
+
+	return {
+		Id: item.id,
+		Title: item.snippet?.title ?? '',
+		StreamKey: ingestion.streamName,
+		IngestUrl: ingestion.ingestionAddress,
+		Status: item.status?.streamStatus ?? 'created',
+	};
 }
 
 /**
@@ -357,6 +411,114 @@ export class YoutubeConnector implements YoutubeAPI {
 					privacyStatus: visibility,
 				},
 			},
+		});
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async createStream(options: CreateStreamOptions): Promise<StreamDetails> {
+		const response = await this.ApiClient.liveStreams.insert({
+			part: ['snippet', 'cdn', 'status'],
+			requestBody: {
+				snippet: { title: options.title },
+				cdn: {
+					ingestionType: options.ingestionType,
+					resolution: options.resolution,
+					frameRate: options.frameRate,
+				},
+				contentDetails: { isReusable: options.isReusable },
+			},
+		});
+
+		return streamDetails(response.data);
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async getStream(id: string): Promise<StreamDetails> {
+		const response = await this.ApiClient.liveStreams.list({
+			part: ['snippet', 'cdn', 'status'],
+			id: [id],
+			maxResults: 1,
+		});
+
+		const item = response.data.items?.[0];
+		if (!item) {
+			throw new Error('no such stream: ' + id);
+		}
+
+		return streamDetails(item);
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async listStreams(): Promise<StreamDetails[]> {
+		const response = await this.ApiClient.liveStreams.list({
+			part: ['snippet', 'cdn', 'status'],
+			mine: true,
+			maxResults: 50,
+		});
+
+		return (response.data.items ?? []).map(streamDetails);
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async createBroadcast(options: CreateBroadcastOptions): Promise<Broadcast> {
+		const response = await this.ApiClient.liveBroadcasts.insert({
+			part: ['snippet', 'status', 'contentDetails'],
+			requestBody: {
+				snippet: {
+					title: options.title,
+					description: options.description,
+					scheduledStartTime: options.scheduledStartTime,
+					...(options.scheduledEndTime ? { scheduledEndTime: options.scheduledEndTime } : {}),
+				},
+				status: {
+					privacyStatus: options.visibility,
+					selfDeclaredMadeForKids: options.madeForKids,
+				},
+				contentDetails: {
+					enableAutoStart: options.enableAutoStart,
+					enableAutoStop: options.enableAutoStop,
+					monitorStream: { enableMonitorStream: options.enableMonitorStream },
+					enableDvr: options.enableDvr,
+					enableEmbed: options.enableEmbed,
+					recordFromStart: options.recordFromStart,
+					enableClosedCaptions: options.enableClosedCaptions,
+					latencyPreference: options.latencyPreference,
+				},
+			},
+		});
+
+		const item = response.data;
+		return {
+			Id: item.id!,
+			Name: item.snippet?.title ?? options.title,
+			Status: (item.status?.lifeCycleStatus ?? 'created') as BroadcastLifecycle,
+			BoundStreamId: item.contentDetails?.boundStreamId || null,
+			MonitorStreamEnabled: item.contentDetails?.monitorStream?.enableMonitorStream ?? options.enableMonitorStream,
+			ScheduledStartTime: item.snippet?.scheduledStartTime ?? options.scheduledStartTime,
+			ActualStartTime: item.snippet?.actualStartTime || null,
+			LiveChatId: item.snippet?.liveChatId ?? '',
+			LiveConcurrentViewers: 'n/a',
+			Description: item.snippet?.description ?? options.description,
+			Visibility: broadcastVisibility(item),
+		};
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async bindBroadcast(broadcastId: BroadcastID, streamId: string): Promise<void> {
+		await this.ApiClient.liveBroadcasts.bind({
+			part: ['id', 'contentDetails'],
+			id: broadcastId,
+			streamId,
 		});
 	}
 }

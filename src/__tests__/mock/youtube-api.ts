@@ -34,5 +34,10 @@ export function makeMockYT(memory: StateMemory): YoutubeAPI {
 		setVisibility: vi.fn<YoutubeAPI['setVisibility']>().mockImplementation(async () => {
 			return Promise.resolve();
 		}),
+		createStream: vi.fn<YoutubeAPI['createStream']>(),
+		getStream: vi.fn<YoutubeAPI['getStream']>(),
+		listStreams: vi.fn<YoutubeAPI['listStreams']>().mockResolvedValue([]),
+		createBroadcast: vi.fn<YoutubeAPI['createBroadcast']>(),
+		bindBroadcast: vi.fn<YoutubeAPI['bindBroadcast']>().mockResolvedValue(undefined),
 	};
 }
