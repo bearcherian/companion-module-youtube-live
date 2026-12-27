@@ -38,6 +38,8 @@ export function makeMockYT(memory: StateMemory): YoutubeAPI {
 		getStream: vi.fn<YoutubeAPI['getStream']>(),
 		listStreams: vi.fn<YoutubeAPI['listStreams']>().mockResolvedValue([]),
 		createBroadcast: vi.fn<YoutubeAPI['createBroadcast']>(),
+		deleteBroadcast: vi.fn<YoutubeAPI['deleteBroadcast']>().mockResolvedValue(undefined),
+		deleteStream: vi.fn<YoutubeAPI['deleteStream']>().mockResolvedValue(undefined),
 		bindBroadcast: vi.fn<YoutubeAPI['bindBroadcast']>().mockResolvedValue(undefined),
 	};
 }

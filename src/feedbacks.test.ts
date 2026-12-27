@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, type MockedObject, t
 import { listFeedbacks } from './feedbacks.js';
 import type { StateMemory } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { StreamHealth, Visibility } from './types.js';
+import { StreamHealth, StreamStatus, Visibility } from './types.js';
 import type { CompanionFeedbackAdvancedEvent, CompanionAdvancedFeedbackResult } from '@companion-module/base';
 import { Blue, Green, Red, Yellow } from './colors.js';
 import { clone } from './common.js';
@@ -40,6 +40,7 @@ const SampleMemory: StateMemory = {
 		abcd: {
 			Id: 'abcd',
 			Health: StreamHealth.Good,
+			Status: StreamStatus.Inactive,
 		},
 	},
 	UnfinishedBroadcasts: [],

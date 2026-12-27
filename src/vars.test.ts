@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { declareVars, getBroadcastVars, getStreamVars, exportVars, type VariableContent } from './vars.js';
 import type { Broadcast, StateMemory } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { StreamHealth, Visibility } from './types.js';
+import { StreamHealth, StreamStatus, Visibility } from './types.js';
 import type { CompanionVariableDefinition } from '@companion-module/base';
 import { clone } from './common.js';
 
@@ -28,6 +28,7 @@ const SampleMemory: StateMemory = {
 		streamID: {
 			Id: 'streamID',
 			Health: StreamHealth.Good,
+			Status: StreamStatus.Inactive,
 		},
 	},
 	UnfinishedBroadcasts: [],
@@ -44,10 +45,18 @@ function hasAny(vars: CompanionVariableDefinition[] | VariableContent[], name: s
 }
 
 describe('Variable declarations', () => {
-	test('No variables without broadcasts', () => {
+	test('Only the action result variables without broadcasts', () => {
 		const data: StateMemory = { Broadcasts: {}, Streams: {}, UnfinishedBroadcasts: [] };
 		const result = declareVars(data, 0);
-		expect(result).toHaveLength(0);
+		expect(result.map((v) => v.variableId)).toStrictEqual([
+			'last_result',
+			'last_error',
+			'last_error_action',
+			'last_broadcast_id',
+			'last_stream_id',
+			'last_stream_key',
+			'last_ingest_url',
+		]);
 	});
 
 	test('Lifecycle, health, visibility added for each broadcast', () => {

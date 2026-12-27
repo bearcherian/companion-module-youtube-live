@@ -6,7 +6,7 @@ import { YoutubeConnector, Transition } from './youtube.js';
 import type { FakeYouTube } from './__tests__/mock/fake-youtube.js';
 import type { StateMemory } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { IngestionType, LatencyPreference, StreamHealth, Visibility } from './types.js';
+import { IngestionType, LatencyPreference, StreamHealth, StreamStatus, Visibility } from './types.js';
 vi.mock('@googleapis/youtube', async () => {
 	return import('./__mocks__/@googleapis/youtube.js');
 });
@@ -59,10 +59,12 @@ const memory: StateMemory = {
 		sA: {
 			Id: 'sA',
 			Health: StreamHealth.Good,
+			Status: StreamStatus.Inactive,
 		},
 		sB: {
 			Id: 'sB',
 			Health: StreamHealth.Bad,
+			Status: StreamStatus.Inactive,
 		},
 	},
 	UnfinishedBroadcasts: [],

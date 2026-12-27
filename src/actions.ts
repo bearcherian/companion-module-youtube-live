@@ -6,7 +6,13 @@ import type {
 } from '@companion-module/base';
 import { type BroadcastMap, youngerThan } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { type BroadcastID, Visibility } from './types.js';
+import {
+	type BroadcastID,
+	type CreateBroadcastOptions,
+	IngestionType,
+	LatencyPreference,
+	Visibility,
+} from './types.js';
 import {
 	BroadcastIdIsTextOptionId,
 	BroadcastIdDropdownOptionId,
@@ -32,7 +38,53 @@ export enum ActionId {
 	AppendToDescription = 'append_to_description',
 	AddChapterToDescription = 'add_chapter_to_description',
 	SetVisibility = 'set_visibility',
+	CreateStream = 'create_stream',
+	GetStream = 'get_stream',
+	CreateBroadcast = 'create_broadcast',
+	BindBroadcast = 'bind_broadcast',
+	WaitForStreamActive = 'wait_for_stream_active',
+	DeleteBroadcast = 'delete_broadcast',
+	DeleteStream = 'delete_stream',
 }
+
+/** Default delay (ms) between scheduling a new broadcast and its scheduled start. */
+const DefaultStartDelayMs = 10_000;
+
+/**
+ * Convert the "scheduled time" option into an ISO 8601 timestamp.
+ * @param raw Option value: empty (meaning: now), or anything `Date` can parse
+ * @param label Option name, for the error message
+ * @param now Current time
+ * @returns ISO timestamp, or undefined if `raw` is empty and `emptyIsNow` is false
+ */
+function parseScheduledTime(raw: unknown, label: string, now: Date, emptyIsNow = true): string | undefined {
+	const text = (typeof raw === 'string' ? raw : '').trim();
+	if (text === '') {
+		return emptyIsNow ? new Date(now.valueOf() + DefaultStartDelayMs).toISOString() : undefined;
+	}
+
+	const parsed = new Date(text);
+	if (Number.isNaN(parsed.valueOf())) {
+		throw new Error(`${label} '${text}' is not a valid date/time (use e.g. 2026-01-04T10:00:00-06:00)`);
+	}
+	return parsed.toISOString();
+}
+
+/** Parse a "retries" option. */
+function retriesFrom(raw: unknown): number {
+	const n = Math.floor(Number(raw ?? 0));
+	return Number.isNaN(n) ? 0 : Math.min(Math.max(n, 0), 5);
+}
+
+const RetriesOption = {
+	type: 'number',
+	label: 'Retries on temporary errors:',
+	id: 'retries',
+	default: 2,
+	min: 0,
+	max: 5,
+	tooltip: 'How many times to retry after rate limiting, network errors or YouTube server errors (0 = never)',
+} as const;
 
 export function tryUpgradeActionSelectingBroadcastId(action: CompanionMigrationAction): boolean {
 	let options: CompanionMigrationAction['options'];
@@ -110,6 +162,17 @@ export function listActions({
 			}
 
 			return callback(core, broadcastId, event);
+		};
+	};
+
+	const coreCallback = (
+		callback: (core: Core, event: CompanionActionEvent) => Promise<void>
+	): CompanionActionDefinition['callback'] => {
+		return async (event): Promise<void> => {
+			if (!core) {
+				return undefined;
+			}
+			return callback(core, event);
 		};
 	};
 
@@ -398,6 +461,302 @@ export function listActions({
 				}
 
 				return core.setVisibility(broadcastId, visibility);
+			}),
+		},
+		[ActionId.CreateStream]: {
+			name: 'Create stream',
+			description:
+				'Create a YouTube live stream. Sets the variables last_stream_id, last_stream_key and last_ingest_url. Costs 50 API quota units.',
+			options: [
+				{
+					type: 'textinput',
+					label: 'Stream title:',
+					id: 'title',
+					default: 'Companion stream',
+					useVariables: true,
+				},
+				{
+					type: 'dropdown',
+					label: 'Ingestion type:',
+					id: 'ingestion_type',
+					default: IngestionType.RTMP,
+					choices: [
+						{ id: IngestionType.RTMP, label: 'RTMP' },
+						{ id: IngestionType.DASH, label: 'DASH' },
+						{ id: IngestionType.HLS, label: 'HLS' },
+					],
+				},
+				{
+					type: 'dropdown',
+					label: 'Resolution:',
+					id: 'resolution',
+					default: 'variable',
+					choices: ['variable', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p'].map((id) => ({
+						id,
+						label: id,
+					})),
+				},
+				{
+					type: 'dropdown',
+					label: 'Frame rate:',
+					id: 'frame_rate',
+					default: 'variable',
+					choices: ['variable', '30fps', '60fps'].map((id) => ({ id, label: id })),
+				},
+				{
+					type: 'checkbox',
+					label: 'Reusable (can be bound to several broadcasts over time)',
+					id: 'reusable',
+					default: true,
+				},
+			],
+			callback: coreCallback(async (core, { options }) => {
+				const ingestionType = Object.values(IngestionType).find((v) => v === options.ingestion_type);
+				if (!ingestionType) throw new Error('Invalid ingestion type');
+				const title = String(options.title).trim();
+				if (title === '' || title.length > 128) throw new Error('Stream title must be 1-128 characters');
+
+				await core.createStream({
+					title,
+					ingestionType,
+					resolution: String(options.resolution),
+					frameRate: String(options.frame_rate),
+					isReusable: Boolean(options.reusable),
+				});
+			}),
+		},
+		[ActionId.GetStream]: {
+			name: 'Get stream details (key and ingest URL)',
+			description:
+				'Look up an existing stream by ID or title. Sets the variables last_stream_id, last_stream_key and last_ingest_url. Costs 1 API quota unit.',
+			options: [
+				{
+					type: 'textinput',
+					label: 'Stream ID (takes priority):',
+					id: 'stream_id',
+					default: '',
+					useVariables: true,
+				},
+				{
+					type: 'textinput',
+					label: 'Stream title (exact match):',
+					id: 'stream_title',
+					default: '',
+					useVariables: true,
+				},
+				RetriesOption,
+			],
+			callback: coreCallback(async (core, { options }) => {
+				await core.getStream(
+					{
+						id: String(options.stream_id ?? '').trim() || undefined,
+						title: String(options.stream_title ?? '').trim() || undefined,
+					},
+					retriesFrom(options.retries)
+				);
+			}),
+		},
+		[ActionId.CreateBroadcast]: {
+			name: 'Create broadcast',
+			description:
+				'Create a YouTube broadcast. Sets the variable last_broadcast_id. Costs 50 API quota units. Latency, DVR and embed settings cannot be changed once the broadcast is live.',
+			options: [
+				{ type: 'textinput', label: 'Title:', id: 'title', default: 'Live stream', useVariables: true },
+				{ type: 'textinput', label: 'Description:', id: 'description', default: '', useVariables: true },
+				{
+					type: 'textinput',
+					label: 'Scheduled start:',
+					id: 'scheduled_start',
+					default: '',
+					useVariables: true,
+					tooltip:
+						'ISO 8601 date/time, e.g. 2026-01-04T10:00:00-06:00. Leave empty to schedule it a few seconds from now.',
+				},
+				{
+					type: 'textinput',
+					label: 'Scheduled end (optional):',
+					id: 'scheduled_end',
+					default: '',
+					useVariables: true,
+				},
+				{
+					type: 'dropdown',
+					label: 'Visibility:',
+					id: 'visibility',
+					default: Visibility.Private,
+					choices: [
+						{ id: Visibility.Private, label: 'Private' },
+						{ id: Visibility.Unlisted, label: 'Unlisted' },
+						{ id: Visibility.Public, label: 'Public' },
+					],
+				},
+				{ type: 'checkbox', label: 'Made for kids', id: 'made_for_kids', default: false },
+				{
+					type: 'checkbox',
+					label: 'Go live automatically when the stream starts receiving data',
+					id: 'auto_start',
+					default: true,
+				},
+				{
+					type: 'checkbox',
+					label: 'End automatically when the stream stops',
+					id: 'auto_stop',
+					default: true,
+				},
+				{
+					type: 'checkbox',
+					label: 'Enable monitor stream (adds a manual testing step)',
+					id: 'monitor_stream',
+					default: false,
+				},
+				{ type: 'checkbox', label: 'Enable DVR', id: 'dvr', default: true },
+				{ type: 'checkbox', label: 'Allow embedding', id: 'embed', default: true },
+				{ type: 'checkbox', label: 'Record from start', id: 'record_from_start', default: true },
+				{ type: 'checkbox', label: 'Closed captions', id: 'closed_captions', default: false },
+				{
+					type: 'dropdown',
+					label: 'Latency:',
+					id: 'latency',
+					default: LatencyPreference.Normal,
+					choices: [
+						{ id: LatencyPreference.Normal, label: 'Normal' },
+						{ id: LatencyPreference.Low, label: 'Low' },
+						{ id: LatencyPreference.UltraLow, label: 'Ultra low' },
+					],
+				},
+			],
+			callback: coreCallback(async (core, { options }) => {
+				const visibility = Object.values(Visibility).find((v) => v === options.visibility);
+				const latency = Object.values(LatencyPreference).find((v) => v === options.latency);
+				if (!visibility) throw new Error('Invalid visibility value provided');
+				if (!latency) throw new Error('Invalid latency value provided');
+
+				const title = String(options.title).trim();
+				if (title === '' || title.length > 100) throw new Error('Broadcast title must be 1-100 characters');
+				const description = String(options.description ?? '');
+				if (description.length > 5000) throw new Error('Description is too long (max 5000 characters)');
+
+				const now = new Date();
+				const broadcast: CreateBroadcastOptions = {
+					title,
+					description,
+					scheduledStartTime: parseScheduledTime(options.scheduled_start, 'Scheduled start', now)!,
+					scheduledEndTime: parseScheduledTime(options.scheduled_end, 'Scheduled end', now, false),
+					visibility,
+					madeForKids: Boolean(options.made_for_kids),
+					enableAutoStart: Boolean(options.auto_start),
+					enableAutoStop: Boolean(options.auto_stop),
+					enableMonitorStream: Boolean(options.monitor_stream),
+					enableDvr: Boolean(options.dvr),
+					enableEmbed: Boolean(options.embed),
+					recordFromStart: Boolean(options.record_from_start),
+					enableClosedCaptions: Boolean(options.closed_captions),
+					latencyPreference: latency,
+				};
+				await core.createBroadcast(broadcast);
+			}),
+		},
+		[ActionId.BindBroadcast]: {
+			name: 'Bind broadcast to stream',
+			description:
+				'Bind a broadcast to a stream. Tip: use the text options with $(<connection label>:last_broadcast_id) and $(<connection label>:last_stream_id). Costs 51 API quota units.',
+			options: [
+				{ ...selectFromAllBroadcasts[0], default: true },
+				selectFromAllBroadcasts[1],
+				selectFromAllBroadcasts[2],
+				{
+					type: 'textinput',
+					label: 'Stream ID:',
+					id: 'stream_id',
+					default: '',
+					useVariables: true,
+					tooltip: 'e.g. $(youtube:last_stream_id), or the ID of a reusable stream',
+				},
+				RetriesOption,
+			],
+			callback: broadcastCallback(async (core, broadcastId, event) => {
+				const streamId = String(event.options.stream_id ?? '').trim();
+				if (streamId === '') throw new Error('Bind: stream ID is empty');
+				await core.bindBroadcast(broadcastId, streamId, retriesFrom(event.options.retries));
+			}),
+		},
+		[ActionId.WaitForStreamActive]: {
+			name: 'Wait for stream to receive data',
+			description:
+				'Wait until YouTube is receiving video on a stream. Fails (sets last_result to error) on timeout. Costs 1 API quota unit per poll.',
+			options: [
+				{
+					type: 'textinput',
+					label: 'Stream ID:',
+					id: 'stream_id',
+					default: '',
+					useVariables: true,
+					tooltip: 'e.g. $(youtube:last_stream_id)',
+				},
+				{
+					type: 'number',
+					label: 'Timeout (seconds):',
+					id: 'timeout',
+					default: 60,
+					min: 5,
+					max: 600,
+				},
+				{
+					type: 'number',
+					label: 'Poll interval (seconds):',
+					id: 'poll',
+					default: 2,
+					min: 1,
+					max: 30,
+				},
+			],
+			callback: coreCallback(async (core, { options }) => {
+				const streamId = String(options.stream_id ?? '').trim();
+				if (streamId === '') throw new Error('Wait: stream ID is empty');
+				await core.waitForStreamActive(streamId, Number(options.timeout) * 1000, Number(options.poll) * 1000);
+			}),
+		},
+		[ActionId.DeleteBroadcast]: {
+			name: 'Delete broadcast',
+			description:
+				'Permanently delete a broadcast. Refuses to delete a broadcast that is testing or live. Costs 50 API quota units.',
+			options: [
+				...selectFromAllBroadcasts,
+				{
+					type: 'checkbox',
+					label: 'I understand this permanently deletes the broadcast',
+					id: 'confirm',
+					default: false,
+				},
+			],
+			callback: broadcastCallback(async (core, broadcastId, event) => {
+				if (!event.options.confirm) throw new Error('Delete broadcast: confirmation checkbox is not ticked');
+				await core.deleteBroadcast(broadcastId);
+			}),
+		},
+		[ActionId.DeleteStream]: {
+			name: 'Delete stream',
+			description: 'Permanently delete a stream. Costs 50 API quota units.',
+			options: [
+				{
+					type: 'textinput',
+					label: 'Stream ID:',
+					id: 'stream_id',
+					default: '',
+					useVariables: true,
+				},
+				{
+					type: 'checkbox',
+					label: 'I understand this permanently deletes the stream',
+					id: 'confirm',
+					default: false,
+				},
+			],
+			callback: coreCallback(async (core, { options }) => {
+				if (!options.confirm) throw new Error('Delete stream: confirmation checkbox is not ticked');
+				const streamId = String(options.stream_id ?? '').trim();
+				if (streamId === '') throw new Error('Delete stream: stream ID is empty');
+				await core.deleteStream(streamId);
 			}),
 		},
 	};

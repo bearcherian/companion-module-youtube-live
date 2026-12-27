@@ -8,6 +8,7 @@ import {
 	type CreateStreamOptions,
 	type StreamDetails,
 	type StreamHealth,
+	StreamStatus,
 	Visibility,
 } from './types.js';
 
@@ -132,6 +133,18 @@ export interface YoutubeAPI {
 	 * @param streamId Stream ID
 	 */
 	bindBroadcast(broadcastId: BroadcastID, streamId: string): Promise<void>;
+
+	/**
+	 * Delete a broadcast
+	 * @param id Broadcast ID
+	 */
+	deleteBroadcast(id: BroadcastID): Promise<void>;
+
+	/**
+	 * Delete a stream
+	 * @param id Stream ID
+	 */
+	deleteStream(id: string): Promise<void>;
 }
 
 function streamDetails(item: youtube_v3.Schema$LiveStream): StreamDetails {
@@ -311,9 +324,12 @@ export class YoutubeConnector implements YoutubeAPI {
 			const id = item.id!;
 			const health = item.status!.healthStatus!.status! as StreamHealth;
 
+			const streamStatus = (item.status!.streamStatus as StreamStatus | null | undefined) ?? StreamStatus.Inactive;
+
 			mapping[id] = {
 				Id: id,
 				Health: health,
+				Status: streamStatus,
 			};
 		});
 
@@ -520,5 +536,19 @@ export class YoutubeConnector implements YoutubeAPI {
 			id: broadcastId,
 			streamId,
 		});
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async deleteBroadcast(id: BroadcastID): Promise<void> {
+		await this.ApiClient.liveBroadcasts.delete({ id });
+	}
+
+	/**
+	 * @inheritdoc
+	 */
+	async deleteStream(id: string): Promise<void> {
+		await this.ApiClient.liveStreams.delete({ id });
 	}
 }

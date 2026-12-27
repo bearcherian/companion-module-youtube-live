@@ -15,11 +15,25 @@ export interface VariableContent {
 }
 
 /**
+ * Variables describing the result of the last create/get/bind/delete/wait action.
+ * `last_stream_key` is a credential: it's exposed so it can be passed to an encoder.
+ */
+const ActionResultVariableDefinitions: CompanionVariableDefinition[] = [
+	{ variableId: 'last_result', name: 'Result of the last create/get/bind/delete/wait action (running, ok or error)' },
+	{ variableId: 'last_error', name: 'Error message of the last failed action' },
+	{ variableId: 'last_error_action', name: 'Name of the last failed action' },
+	{ variableId: 'last_broadcast_id', name: 'ID of the most recently created broadcast' },
+	{ variableId: 'last_stream_id', name: 'ID of the most recently created or fetched stream' },
+	{ variableId: 'last_stream_key', name: 'Stream key of the most recently created or fetched stream (secret!)' },
+	{ variableId: 'last_ingest_url', name: 'Ingest URL of the most recently created or fetched stream' },
+];
+
+/**
  * Generate variable declarations for this module
  * @param memory Known broadcasts and streams
  */
 export function declareVars(memory: StateMemory, unfinishedCnt: number): CompanionVariableDefinition[] {
-	const result: CompanionVariableDefinition[] = [];
+	const result: CompanionVariableDefinition[] = [...ActionResultVariableDefinitions];
 
 	Object.values(memory.Broadcasts).forEach((item) => {
 		result.push(
@@ -30,6 +44,10 @@ export function declareVars(memory: StateMemory, unfinishedCnt: number): Compani
 			{
 				variableId: `broadcast_${item.Id}_health`,
 				name: `Health of the stream bound to broadcast titled '${item.Name}'`,
+			},
+			{
+				variableId: `broadcast_${item.Id}_stream_status`,
+				name: `Status (active/inactive/...) of the stream bound to broadcast titled '${item.Name}'`,
 			},
 			{
 				variableId: `broadcast_${item.Id}_visibility`,
@@ -177,7 +195,12 @@ export function getStreamVars(broadcast: Broadcast, stream: Stream): VariableCon
 			break;
 	}
 
-	return [content];
+	const status: VariableContent = {
+		name: `broadcast_${broadcast.Id}_stream_status`,
+		value: stream.Status,
+	};
+
+	return [content, status];
 }
 
 /**

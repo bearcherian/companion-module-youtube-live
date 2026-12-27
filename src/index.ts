@@ -21,7 +21,7 @@ import {
 	noConnectionConfiguration,
 	type RawConfiguration,
 } from './config.js';
-import { Core, type ModuleBase } from './core.js';
+import { Core, type ActionResultVariables, type ModuleBase } from './core.js';
 import type { Broadcast, StateMemory } from './cache.js';
 import { getBroadcastVars, exportVars, declareVars, getUnfinishedBroadcastStateVars } from './vars.js';
 import { listActions } from './actions.js';
@@ -241,6 +241,27 @@ export class YoutubeInstance extends InstanceBase<RawConfig, RawSecrets> impleme
 		}
 		this.setVariableValues(vars);
 		this.checkFeedbacks();
+	}
+
+	/**
+	 * Publish the result (variables + failure feedback) of the last create/bind/etc. action
+	 * @param vars Changed variables
+	 */
+	setActionResult(vars: ActionResultVariables): void {
+		const values: CompanionVariableValues = {};
+		for (const [name, value] of Object.entries(vars)) {
+			values[name] = value;
+		}
+		this.setVariableValues(values);
+		this.checkFeedbacks('last_action_failed');
+	}
+
+	/**
+	 * Show in the connection status that YouTube rejected our credentials
+	 * @param message What went wrong
+	 */
+	reportAuthFailure(message: string): void {
+		this.updateStatus(InstanceStatus.AuthenticationFailure, message);
 	}
 
 	/**

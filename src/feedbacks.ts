@@ -1,13 +1,14 @@
 import {
 	type CompanionAdvancedFeedbackDefinition,
 	type CompanionAdvancedFeedbackResult,
+	type CompanionBooleanFeedbackDefinition,
 	type CompanionFeedbackAdvancedEvent,
 	type CompanionMigrationFeedback,
 	type CompanionOptionValues,
 } from '@companion-module/base';
 import type { Broadcast, BroadcastMap, Stream } from './cache.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import { StreamHealth } from './types.js';
+import { StreamHealth, StreamStatus } from './types.js';
 import {
 	MarchGreen,
 	PhosphorGreen,
@@ -32,6 +33,8 @@ import type { Core } from './core.js';
 export enum FeedbackId {
 	BroadcastStatus = 'broadcast_status',
 	StreamHealth = 'broadcast_bound_stream_health',
+	StreamActive = 'broadcast_bound_stream_active',
+	LastActionFailed = 'last_action_failed',
 }
 
 export function tryUpgradeFeedbackSelectingBroadcastID(feedback: CompanionMigrationFeedback): boolean {
@@ -52,6 +55,9 @@ export function tryUpgradeFeedbackSelectingBroadcastID(feedback: CompanionMigrat
 	delete options.broadcast;
 	return true;
 }
+
+type AdvancedFeedbackId = FeedbackId.BroadcastStatus | FeedbackId.StreamHealth;
+type BooleanFeedbackId = FeedbackId.StreamActive | FeedbackId.LastActionFailed;
 
 type AdvancedFeedbackWithAsyncCallback = CompanionAdvancedFeedbackDefinition & {
 	callback: (...args: any[]) => Promise<any>;
@@ -91,7 +97,8 @@ export function listFeedbacks({
 	broadcasts: BroadcastMap;
 	unfinishedCount: number;
 	core: Core | null;
-}): Record<FeedbackId, AdvancedFeedbackWithAsyncCallback> {
+}): Record<AdvancedFeedbackId, AdvancedFeedbackWithAsyncCallback> &
+	Record<BooleanFeedbackId, CompanionBooleanFeedbackDefinition> {
 	const findBroadcastForOptions = async (
 		options: CompanionFeedbackAdvancedEvent['options']
 	): Promise<Broadcast | undefined> => {
@@ -317,6 +324,29 @@ export function listFeedbacks({
 
 				return { bgcolor, color };
 			},
+		},
+		[FeedbackId.StreamActive]: {
+			type: 'boolean',
+			name: 'Stream bound to broadcast is receiving data',
+			description: 'True while YouTube is receiving video from the stream bound to the broadcast',
+			defaultStyle: { bgcolor: MarchGreen, color: White },
+			options: [...selectFromAllBroadcasts],
+			callback: async ({ options }): Promise<boolean> => {
+				const broadcast = await findBroadcastForOptions(options);
+				if (broadcast === undefined || broadcast.BoundStreamId === null || !core) {
+					return false;
+				}
+
+				return core.Cache.Streams[broadcast.BoundStreamId]?.Status === StreamStatus.Active;
+			},
+		},
+		[FeedbackId.LastActionFailed]: {
+			type: 'boolean',
+			name: 'Last create/get/bind/delete/wait action failed',
+			description: 'True if the most recent create, get, bind, delete or wait action ended in an error',
+			defaultStyle: { bgcolor: Red, color: White },
+			options: [],
+			callback: (): boolean => core?.LastResult.last_result === 'error',
 		},
 	};
 }

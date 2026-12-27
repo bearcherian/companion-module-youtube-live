@@ -1,8 +1,37 @@
+/* eslint-disable @typescript-eslint/naming-convention -- action result variable ids are snake_case */
 import type { Broadcast, StateMemory } from './cache.js';
-import type { Logger } from './common.js';
+import { sleep, type Logger } from './common.js';
 import { BroadcastLifecycle } from './lifecycle.js';
-import type { BroadcastID, Visibility } from './types.js';
+import { classifyError, ErrorKind, withRetry } from './errors.js';
+import {
+	type BroadcastID,
+	type CreateBroadcastOptions,
+	type CreateStreamOptions,
+	type StreamDetails,
+	StreamStatus,
+	type Visibility,
+} from './types.js';
 import { Transition, type YoutubeAPI } from './youtube.js';
+
+/** Values of the variables describing the result of the last create/bind/etc. action. */
+export type ActionResultVariables = Partial<
+	Record<
+		| 'last_result'
+		| 'last_error'
+		| 'last_error_action'
+		| 'last_broadcast_id'
+		| 'last_stream_id'
+		| 'last_stream_key'
+		| 'last_ingest_url',
+		string
+	>
+>;
+
+/** How to find an existing stream: by ID, or by (exact) title. */
+interface StreamSelector {
+	id?: string;
+	title?: string;
+}
 
 /**
  * Interface between executive core and the Companion module glue
@@ -16,6 +45,12 @@ export interface ModuleBase {
 
 	/** Reload variables and feedbacks for a given broadcast */
 	reloadBroadcast(broadcast: Broadcast, memory: StateMemory): void;
+
+	/** Update the variables describing the result of the last action (and the "last action failed" feedback) */
+	setActionResult(vars: ActionResultVariables): void;
+
+	/** Report that YouTube rejected our credentials */
+	reportAuthFailure(message: string): void;
 
 	/** Logging sink */
 	log: Logger;
@@ -58,6 +93,12 @@ export class Core {
 	/** Timestamp of the last inserted chapter in description */
 	private LastChapterTimestamp: number;
 
+	/** Last values of the action result variables, re-published after variable definitions are reloaded */
+	LastResult: ActionResultVariables = {};
+
+	/** Set when the core is shut down, to stop waiting operations */
+	private Destroyed = false;
+
 	/**
 	 * Initialize the module core
 	 * @param mod Companion glue
@@ -79,6 +120,7 @@ export class Core {
 	 * Load available broadcasts and streams and initialize the rest of the module
 	 */
 	async init(): Promise<void> {
+		this.Destroyed = false;
 		this.Cache.Broadcasts = await this.YouTube.listBroadcasts();
 		this.Cache.Streams = await this.YouTube.listBoundStreams(this.Cache.Broadcasts);
 
@@ -92,7 +134,7 @@ export class Core {
 		});
 
 		this.Cache.UnfinishedBroadcasts = unfinished;
-		this.Module.reloadAll(this.Cache);
+		this.#reloadAll();
 		this.RefreshTimer = this.#newRefreshTimer();
 	}
 
@@ -100,6 +142,7 @@ export class Core {
 	 * Stop and clean up operations running in the background
 	 */
 	destroy(): void {
+		this.Destroyed = true;
 		if (this.RefreshTimer !== null) {
 			global.clearInterval(this.RefreshTimer);
 			this.RefreshTimer = null;
@@ -477,6 +520,198 @@ export class Core {
 
 	async setVisibility(id: BroadcastID, visibility: Visibility): Promise<void> {
 		return this.YouTube.setVisibility(id, visibility);
+	}
+
+	/**
+	 * Reload all Companion definitions, then re-publish the action result variables
+	 * (redefining variables may reset their values).
+	 */
+	#reloadAll(): void {
+		this.Module.reloadAll(this.Cache);
+		this.Module.setActionResult(this.LastResult);
+	}
+
+	/** Publish changed action result variables. */
+	#setResult(vars: ActionResultVariables): void {
+		this.LastResult = { ...this.LastResult, ...vars };
+		this.Module.setActionResult(vars);
+	}
+
+	/**
+	 * Run an action, recording success or failure in the action result variables.
+	 * Failures are logged and rethrown so Companion also shows them as failed actions.
+	 * @param action Short name of the action, for error reporting
+	 * @param fn The operation
+	 */
+	async #track<T>(action: string, fn: () => Promise<T>): Promise<T> {
+		this.#setResult({ last_result: 'running', last_error: '', last_error_action: '' });
+		try {
+			const result = await fn();
+			this.#setResult({ last_result: 'ok' });
+			return result;
+		} catch (err) {
+			const { kind, message } = classifyError(err);
+			this.Module.log('error', `${action} failed: ${message}`);
+			this.#setResult({ last_result: 'error', last_error: message, last_error_action: action });
+			if (kind === ErrorKind.Auth) {
+				this.Module.reportAuthFailure(message);
+			}
+			throw err instanceof Error ? err : new Error(message);
+		}
+	}
+
+	#publishStream(stream: StreamDetails): void {
+		this.#setResult({
+			last_stream_id: stream.Id,
+			last_stream_key: stream.StreamKey,
+			last_ingest_url: stream.IngestUrl,
+		});
+	}
+
+	/**
+	 * Create a live stream and publish its ID, key and ingest URL as variables.
+	 * Not retried: a retried insert could create a duplicate stream.
+	 */
+	async createStream(options: CreateStreamOptions): Promise<StreamDetails> {
+		return this.#track('Create stream', async () => {
+			const stream = await this.YouTube.createStream(options);
+			this.#publishStream(stream);
+			return stream;
+		});
+	}
+
+	/**
+	 * Look up an existing stream (by ID or exact title) and publish its ID, key and ingest URL as variables.
+	 * @param selector How to find the stream
+	 * @param retries Retries on transient errors
+	 */
+	async getStream(selector: StreamSelector, retries = 0): Promise<StreamDetails> {
+		return this.#track('Get stream details', async () => {
+			let stream: StreamDetails;
+			if (selector.id) {
+				const id = selector.id;
+				stream = await withRetry(async () => this.YouTube.getStream(id), retries);
+			} else if (selector.title) {
+				const title = selector.title;
+				const matches = (await withRetry(async () => this.YouTube.listStreams(), retries)).filter(
+					(s) => s.Title === title
+				);
+				if (matches.length === 0) throw new Error(`no such stream titled '${title}'`);
+				if (matches.length > 1) {
+					throw new Error(`${matches.length} streams are titled '${title}'; use the stream ID instead`);
+				}
+				stream = matches[0];
+			} else {
+				throw new Error('Specify a stream ID or a stream title');
+			}
+
+			this.#publishStream(stream);
+			return stream;
+		});
+	}
+
+	/**
+	 * Create a broadcast, add it to the cache and publish its ID as a variable.
+	 * Not retried: a retried insert could create a duplicate broadcast.
+	 */
+	async createBroadcast(options: CreateBroadcastOptions): Promise<Broadcast> {
+		return this.#track('Create broadcast', async () => {
+			const broadcast = await this.YouTube.createBroadcast(options);
+
+			this.Cache.Broadcasts[broadcast.Id] = broadcast;
+			this.Cache.UnfinishedBroadcasts = [...this.Cache.UnfinishedBroadcasts, broadcast].sort(
+				(a, b) => new Date(a.ScheduledStartTime).valueOf() - new Date(b.ScheduledStartTime).valueOf()
+			);
+			this.#setResult({ last_broadcast_id: broadcast.Id });
+			this.#reloadAll();
+			return broadcast;
+		});
+	}
+
+	/**
+	 * Bind a broadcast to a stream.
+	 * @param broadcastId Broadcast to bind
+	 * @param streamId Stream to bind it to
+	 * @param retries Retries on transient errors (bind is idempotent)
+	 */
+	async bindBroadcast(broadcastId: BroadcastID, streamId: string, retries = 0): Promise<void> {
+		return this.#track('Bind broadcast to stream', async () => {
+			await withRetry(async () => this.YouTube.bindBroadcast(broadcastId, streamId), retries);
+
+			for (const list of [Object.values(this.Cache.Broadcasts), this.Cache.UnfinishedBroadcasts]) {
+				for (const b of list) {
+					if (b.Id === broadcastId) b.BoundStreamId = streamId;
+				}
+			}
+			this.Cache.Streams = await this.YouTube.listBoundStreams(this.Cache.Broadcasts);
+			this.#reloadAll();
+		});
+	}
+
+	/**
+	 * Wait until a stream is receiving data.
+	 * @param streamId Stream to watch
+	 * @param timeoutMs Give up (with an error) after this long
+	 * @param pollMs How often to ask YouTube
+	 */
+	async waitForStreamActive(streamId: string, timeoutMs: number, pollMs: number): Promise<void> {
+		return this.#track('Wait for stream active', async () => {
+			const deadline = Date.now() + timeoutMs;
+			for (;;) {
+				const stream = await withRetry(async () => this.YouTube.getStream(streamId), 2);
+				if (stream.Status === (StreamStatus.Active as string)) {
+					break;
+				}
+				if (this.Destroyed) {
+					throw new Error('Cancelled: the module was shut down');
+				}
+				if (Date.now() + pollMs > deadline) {
+					throw new Error(
+						`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for stream ${streamId} to receive data (status: ${stream.Status})`
+					);
+				}
+				await sleep(pollMs);
+			}
+			await this.refresher();
+		});
+	}
+
+	/**
+	 * Delete a broadcast.  Refuses to delete a broadcast that is testing or live.
+	 */
+	async deleteBroadcast(id: BroadcastID): Promise<void> {
+		return this.#track('Delete broadcast', async () => {
+			const status = await this.checkBroadcastStatus(id);
+			if (
+				status === BroadcastLifecycle.TestStarting ||
+				status === BroadcastLifecycle.Testing ||
+				status === BroadcastLifecycle.LiveStarting ||
+				status === BroadcastLifecycle.Live
+			) {
+				throw new Error(`Refusing to delete broadcast ${id}: it is ${nameLifecyclePhase(status)}`);
+			}
+
+			await this.YouTube.deleteBroadcast(id);
+
+			delete this.Cache.Broadcasts[id];
+			this.Cache.UnfinishedBroadcasts = this.Cache.UnfinishedBroadcasts.filter((b) => b.Id !== id);
+			this.#reloadAll();
+		});
+	}
+
+	/**
+	 * Delete a stream.
+	 */
+	async deleteStream(id: string): Promise<void> {
+		return this.#track('Delete stream', async () => {
+			await this.YouTube.deleteStream(id);
+
+			delete this.Cache.Streams[id];
+			for (const b of Object.values(this.Cache.Broadcasts)) {
+				if (b.BoundStreamId === id) b.BoundStreamId = null;
+			}
+			this.#reloadAll();
+		});
 	}
 }
 

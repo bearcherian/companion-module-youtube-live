@@ -27,6 +27,7 @@ export class FakeYouTube {
 	liveStreams = {
 		list: vi.fn<LiveStreamsMethod<'list', [youtube_v3.Params$Resource$Livestreams$List]>>(),
 		insert: vi.fn<LiveStreamsMethod<'insert', [youtube_v3.Params$Resource$Livestreams$Insert]>>(),
+		delete: vi.fn<LiveStreamsMethod<'delete', [youtube_v3.Params$Resource$Livestreams$Delete]>>(),
 	};
 	liveBroadcasts = {
 		transition: vi.fn<LiveBroadcastsMethod<'transition', [youtube_v3.Params$Resource$Livebroadcasts$Transition]>>(),
@@ -35,6 +36,7 @@ export class FakeYouTube {
 			vi.fn<LiveBroadcastsMethod<'insertCuepoint', [youtube_v3.Params$Resource$Livebroadcasts$Insertcuepoint]>>(),
 		update: vi.fn<LiveBroadcastsMethod<'update', [youtube_v3.Params$Resource$Livebroadcasts$Update]>>(),
 		insert: vi.fn<LiveBroadcastsMethod<'insert', [youtube_v3.Params$Resource$Livebroadcasts$Insert]>>(),
+		delete: vi.fn<LiveBroadcastsMethod<'delete', [youtube_v3.Params$Resource$Livebroadcasts$Delete]>>(),
 		bind: vi.fn<LiveBroadcastsMethod<'bind', [youtube_v3.Params$Resource$Livebroadcasts$Bind]>>(),
 	};
 }

@@ -6,6 +6,8 @@ export function makeMockModule(): ModuleBase {
 		reloadAll: vi.fn<ModuleBase['reloadAll']>(),
 		reloadStates: vi.fn<ModuleBase['reloadStates']>(),
 		reloadBroadcast: vi.fn<ModuleBase['reloadBroadcast']>(),
+		setActionResult: vi.fn<ModuleBase['setActionResult']>(),
+		reportAuthFailure: vi.fn<ModuleBase['reportAuthFailure']>(),
 		log: vi.fn<ModuleBase['log']>(),
 	};
 }
