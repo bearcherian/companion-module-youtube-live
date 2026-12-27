@@ -8,9 +8,9 @@ broadcasts that the action might be performed upon, or by specifying its ID (the
 part after the `?v=...` in a YouTube video URL) as textual input. A checkbox
 switches between the two modes.
 
-The module currently only allows already-created broadcasts to be manipulated:
-it doesn't offer a way to create them itself. You'll have to create a broadcast
-in YouTube Studio in order to be able to manipulate it.
+Broadcasts can be created in YouTube Studio, or from Companion using the
+[create/bind actions](#creating-and-starting-a-broadcast-without-youtube-studio)
+below.
 
 ## Available actions
 
@@ -48,7 +48,89 @@ in YouTube Studio in order to be able to manipulate it.
 - **Add chapter timecode to description** - This action inserts a chapter
   timecode at the end of the description.
 
+- **Create stream** - Creates a live stream (the ingest endpoint your encoder
+  sends to) and sets the variables `last_stream_id`, `last_stream_key` and
+  `last_ingest_url`.
+- **Get stream details (key and ingest URL)** - Looks up an existing stream, by
+  ID or exact title, and sets the same variables. Use this with a reusable
+  stream whose key is already configured in your encoder.
+- **Create broadcast** - Creates a broadcast and sets `last_broadcast_id`.
+  Every option of YouTube's `liveBroadcasts.insert` that matters here is
+  configurable. Defaults: private, go live automatically when data arrives, end
+  automatically when the stream stops, monitor stream off, scheduled to start a
+  few seconds from now. Latency, DVR and embedding can't be changed once the
+  broadcast is live.
+- **Bind broadcast to stream** - Binds a broadcast to a stream.
+- **Wait for stream to receive data** - Waits until YouTube is receiving video
+  on a stream, and fails after a timeout.
+- **Delete broadcast** / **Delete stream** - Permanently delete. Both require
+  ticking a confirmation checkbox. A broadcast that is testing or live is never
+  deleted.
+
 [ytapi]: https://developers.google.com/youtube/v3/live/docs/liveBroadcasts/transition
+
+## Creating and starting a broadcast without YouTube Studio
+
+With a reusable stream whose key is already set in your encoder, a typical
+button does, in order:
+
+1. **Create broadcast** (leave "Go live automatically" ticked).
+2. **Bind broadcast to stream** - broadcast: text mode with
+   `$(<connection label>:last_broadcast_id)`; stream ID: the ID of your reusable
+   stream (see **Get stream details**).
+3. Start your encoder.
+4. **Wait for stream to receive data**.
+
+With "Go live automatically" ticked and the monitor stream off, the broadcast goes
+live by itself once YouTube receives data. Otherwise add a **Go live** action
+after step 4.
+
+To create a new stream each time instead, replace the reusable stream with
+**Create stream** before the bind, and pass `$(<connection label>:last_stream_key)`
+and `$(<connection label>:last_ingest_url)` to your encoder.
+
+**The stream key is a credential.** Anyone who can read the variable can stream to
+your channel. It is never written to the Companion log by this module.
+
+### Variables
+
+| Variable | Contents |
+| --- | --- |
+| `last_result` | `running`, `ok` or `error`, for the last create/get/bind/delete/wait action |
+| `last_error` | Message of the last failed action (empty otherwise) |
+| `last_error_action` | Which action failed |
+| `last_broadcast_id` | ID of the most recently created broadcast |
+| `last_stream_id` | ID of the most recently created or fetched stream |
+| `last_stream_key` | Its stream key |
+| `last_ingest_url` | Its ingest URL |
+
+Each broadcast also has `broadcast_<id>_stream_status` (`active`, `inactive`, ...).
+
+### Feedbacks
+
+- **Stream bound to broadcast is receiving data** - boolean; can be used as a
+  trigger condition.
+- **Last create/get/bind/delete/wait action failed** - boolean; can be used to
+  color a button, or in a trigger to react to a failure (for example, stop your
+  encoder).
+
+### Errors and cleanup
+
+- A failing action sets `last_result` to `error`, fills `last_error` (including
+  YouTube's error reason, such as `quotaExceeded`) and fails the Companion action.
+  Authentication failures also show on the connection status.
+- Creating things is never retried, because a retry could create duplicates.
+  **Get stream details** and **Bind broadcast to stream** can retry on rate
+  limiting and temporary network/server errors (default: 2 retries).
+- Nothing is cleaned up automatically. If a bind fails after the broadcast was
+  created, use **Delete broadcast** (or fix the problem and bind again).
+
+### API quota
+
+YouTube gives each Google Cloud project 10,000 quota units per day. Creating,
+binding, deleting and transitioning each cost 50 units; reads cost 1. A start with
+a new stream costs about 150-200 units. The periodic status refresh costs 2 units
+per refresh interval.
 
 ## Configuration
 
